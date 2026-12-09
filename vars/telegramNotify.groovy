@@ -10,7 +10,7 @@
  *   - message: Custom message (default: auto-generated from build info)
  *   - parseMode: Parse mode (default: 'Markdown')
  *   - disableNotification: Silent notification (default: false)
- *   - failOnError: Fail build on notification error (default: true)
+ *   - failOnError: Fail build on notification error (default: false - a Telegram outage must not fail a build that already deployed)
  *   - vars: Project variables (default: auto-call getProjectVars)
  *
  * @return void
@@ -71,7 +71,7 @@ def call(Map args = [:]) {
     // Convert to JSON
     def jsonBody = groovy.json.JsonOutput.toJson(requestBody)
 
-    // Send HTTP request - simple and straightforward, no retry needed
+    // Send HTTP request: bounded time + retry (api.telegram.org is intermittently slow/reset from the DCs)
     def apiUrl = "https://api.telegram.org/bot${botToken}/sendMessage"
 
     def response = sh(
@@ -81,14 +81,15 @@ def call(Map args = [:]) {
       JSON_BODY=\$(printf '%s' '${jsonBody.replace("'", "'\\''")}')
 
       # Send request and capture only HTTP status code
-      HTTP_CODE=\$(curl -s -w '%{http_code}' -o /tmp/telegram_response_\$\$.txt \\
+      HTTP_CODE=\$(curl -s --connect-timeout 10 --max-time 20 --retry 2 --retry-delay 5 --retry-all-errors \\
+        -w '%{http_code}' -o /tmp/telegram_response_\$\$.txt \\
         -X POST \\
         -H "Content-Type: application/json" \\
         -d "\$JSON_BODY" \\
-        "${apiUrl}")
+        "${apiUrl}" || true)
 
       # Output format: HTTP_CODE|first_100_chars_of_response
-      echo "\${HTTP_CODE}|\$(head -c 100 /tmp/telegram_response_\$\$.txt)"
+      echo "\${HTTP_CODE}|\$(head -c 100 /tmp/telegram_response_\$\$.txt 2>/dev/null)"
       rm -f /tmp/telegram_response_\$\$.txt
       """,
       returnStdout: true
@@ -119,14 +120,14 @@ def call(Map args = [:]) {
       }
 
       echo "[ERROR] telegramNotify: Telegram notification failed: ${errorMsg}"
-      if (args.failOnError != false) {
+      if (args.failOnError == true) {
         error "telegramNotify: Telegram notification failed: ${errorMsg}"
       }
     }
 
   } catch (Exception e) {
     echo "[ERROR] telegramNotify: Failed to send Telegram notification: ${e.getMessage()}"
-    if (args.failOnError != false) {
+    if (args.failOnError == true) {
       error "telegramNotify: Telegram notification failed: ${e.getMessage()}"
     }
   }
